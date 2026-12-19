@@ -13,6 +13,43 @@ _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_PORT = 2202
 METER_RATE_MS = 30000  # Request metering updates every 30 seconds
+MODEL_WAIT_S = 3.0  # How long connect() waits for the MODEL reply before choosing commands
+
+# Per-channel properties requested at connect. SLX-D and SLX-D+ receivers answer
+# REP ERR to anything outside their (much smaller) command set, see
+# https://www.shure.com/en-US/docs/commandstrings/SLXD and .../SLXDplus
+SLXD_CHANNEL_PROPS = (
+    "CHAN_NAME",
+    "FREQUENCY",
+    "GROUP_CHANNEL",
+    "AUDIO_GAIN",
+    "TX_MODEL",
+    "TX_BATT_MINS",
+    "TX_BATT_BARS",
+    "ENCRYPTION_STATUS",
+    "INTERFERENCE_STATUS",
+)
+DEFAULT_CHANNEL_PROPS = (
+    "CHAN_NAME",
+    "FREQUENCY",
+    "GROUP_CHAN",
+    "AUDIO_GAIN",
+    "AUDIO_MUTE",
+    "TX_TYPE",
+    "TX_DEVICE_ID",
+    "TX_FW_VER",
+    "TX_BATT_MINS",
+    "TX_BATT_BARS",
+    "BATT_TYPE",
+    "BATT_CHARGE",
+    "BATT_HEALTH",
+    "BATT_CYCLE",
+    "ENCRYPTION",
+    "FD_MODE",
+    "TX_RF_PWR",
+    "TX_OFFSET",
+    "SQUELCH",
+)
 
 
 @dataclass
@@ -89,11 +126,22 @@ class ShureClient:
         self._update_callbacks: list[Callable[[], None]] = []
         self._buffer = ""
         self._last_rx = 0.0
+        self._model_known = asyncio.Event()
 
     @property
     def connected(self) -> bool:
         """Return True if connected."""
         return self._connected
+
+    @property
+    def is_slxd(self) -> bool:
+        """Return True for an SLX-D or SLX-D+ receiver (SLXD4, SLXD4D, SLXD4D+, ...).
+
+        These support only a small subset of the command strings of the other
+        families: no remote mute, feedback reduction, squelch, TX power or offset,
+        battery health, or per-antenna levels.
+        """
+        return self.receiver.model.upper().startswith("SLXD")
 
     @property
     def seconds_since_rx(self) -> float:
@@ -127,32 +175,19 @@ class ShureClient:
         self._last_rx = time.monotonic()
         self._listen_task = asyncio.create_task(self._listen())
 
-        # Request receiver-level state
-        for prop in ("MODEL", "FW_VER", "DEVICE_ID", "RF_BAND", "ENCRYPTION", "LOCK_STATUS"):
+        # Request receiver-level state. The model decides which per-channel
+        # properties to ask for, so wait briefly for it.
+        await self.send_command("GET MODEL")
+        if not self.receiver.model:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._model_known.wait(), timeout=MODEL_WAIT_S)
+        receiver_props = ["FW_VER", "DEVICE_ID", "RF_BAND", "LOCK_STATUS"]
+        receiver_props.append("ENCRYPTION_MODE" if self.is_slxd else "ENCRYPTION")
+        for prop in receiver_props:
             await self.send_command(f"GET {prop}")
 
         # Request per-channel state (GET 0 ALL is not supported on SLXD4D+)
-        channel_props = (
-            "CHAN_NAME",
-            "FREQUENCY",
-            "GROUP_CHAN",
-            "AUDIO_GAIN",
-            "AUDIO_MUTE",
-            "TX_TYPE",
-            "TX_DEVICE_ID",
-            "TX_FW_VER",
-            "TX_BATT_MINS",
-            "TX_BATT_BARS",
-            "BATT_TYPE",
-            "BATT_CHARGE",
-            "BATT_HEALTH",
-            "BATT_CYCLE",
-            "ENCRYPTION",
-            "FD_MODE",
-            "TX_RF_PWR",
-            "TX_OFFSET",
-            "SQUELCH",
-        )
+        channel_props = SLXD_CHANNEL_PROPS if self.is_slxd else DEFAULT_CHANNEL_PROPS
         for ch in range(1, self.num_channels + 1):
             for prop in channel_props:
                 await self.send_command(f"GET {ch} {prop}")
@@ -261,8 +296,9 @@ class ShureClient:
     def _process_sample(self, parts: list[str]) -> None:
         """Process a SAMPLE (metering) response.
 
-        SLXD format: SAMPLE <ch> ALL <rf_level> <audio_peak> <audio_rms>
-        Indices after removing SAMPLE: [0]=ch [1]=ALL [2]=rf [3]=audio_peak [4]=audio_rms
+        SLXD format: SAMPLE <ch> ALL <audio_peak> <audio_rms> <rf_rssi>
+        Indices after removing SAMPLE: [0]=ch [1]=ALL [2]=audio_peak [3]=audio_rms [4]=rf_rssi
+        Each value is offset by 120 (dBFS for audio, dBm for RF).
         """
         if len(parts) < 5:
             return
@@ -277,9 +313,9 @@ class ShureClient:
             return
 
         try:
-            channel.rf_level = int(parts[2]) - 120
-            channel.audio_level_peak = int(parts[3]) - 120
-            channel.audio_level = int(parts[4]) - 120
+            channel.audio_level_peak = int(parts[2]) - 120
+            channel.audio_level = int(parts[3]) - 120
+            channel.rf_level = int(parts[4]) - 120
         except (ValueError, IndexError):
             _LOGGER.debug("Failed to parse SAMPLE data: %s", parts)
             return
@@ -300,9 +336,11 @@ class ShureClient:
             self.receiver.device_id = value
         elif key == "MODEL":
             self.receiver.model = value
+            if value:
+                self._model_known.set()
         elif key == "RF_BAND":
             self.receiver.rf_band = value
-        elif key == "ENCRYPTION":
+        elif key in ("ENCRYPTION", "ENCRYPTION_MODE"):
             self.receiver.encryption = value
         elif key == "LOCK_STATUS":
             self.receiver.lock_status = value
@@ -320,8 +358,8 @@ class ShureClient:
         elif key == "FREQUENCY":
             raw = str(int(value))
             channel.frequency = raw[:3] + "." + raw[3:6]
-        elif key == "GROUP_CHAN":
-            parts = value.split(",")
+        elif key in ("GROUP_CHAN", "GROUP_CHANNEL"):
+            parts = cleaned.split(",")
             if len(parts) == 2:
                 channel.group = parts[0]
                 channel.channel_num = parts[1]
@@ -330,7 +368,8 @@ class ShureClient:
         elif key == "AUDIO_MUTE":
             channel.audio_mute = value
         elif key in ("TX_TYPE", "TX_MODEL"):
-            channel.tx_model = value
+            # SLX-D reports UNKNOWN while no transmitter is being received
+            channel.tx_model = "" if value == "UNKNOWN" else value
         elif key == "TX_DEVICE_ID":
             channel.tx_device_id = cleaned
         elif key == "TX_FW_VER":
@@ -359,6 +398,8 @@ class ShureClient:
             channel.interference_status = "DETECTED" if value == "CRITICAL" else value
         elif key == "ENCRYPTION":
             channel.encryption_status = "OK" if value == "OFF" else value
+        elif key == "ENCRYPTION_STATUS":
+            channel.encryption_status = value
         elif key == "FD_MODE":
             channel.fd_mode = cleaned
         elif key == "TX_RF_PWR":

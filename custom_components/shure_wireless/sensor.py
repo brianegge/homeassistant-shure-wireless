@@ -50,15 +50,20 @@ async def async_setup_entry(
                 ShureAudioLevelSensor(coordinator, entry, ch_num),
                 ShureChannelNameSensor(coordinator, entry, ch_num),
                 ShureFrequencySensor(coordinator, entry, ch_num),
-                ShureBatteryHealthSensor(coordinator, entry, ch_num),
                 ShureGainSensor(coordinator, entry, ch_num),
-                ShureFeedbackReductionSensor(coordinator, entry, ch_num),
-                ShureAntennaSensor(coordinator, entry, ch_num),
-                ShureTxPowerSensor(coordinator, entry, ch_num),
-                ShureTxOffsetSensor(coordinator, entry, ch_num),
-                ShureSquelchSensor(coordinator, entry, ch_num),
             ]
         )
+        if not client.is_slxd:
+            entities.extend(
+                [
+                    ShureBatteryHealthSensor(coordinator, entry, ch_num),
+                    ShureFeedbackReductionSensor(coordinator, entry, ch_num),
+                    ShureAntennaSensor(coordinator, entry, ch_num),
+                    ShureTxPowerSensor(coordinator, entry, ch_num),
+                    ShureTxOffsetSensor(coordinator, entry, ch_num),
+                    ShureSquelchSensor(coordinator, entry, ch_num),
+                ]
+            )
 
     # Receiver-level sensor (not per-channel)
     entities.append(ShureRfBandSensor(coordinator, entry))

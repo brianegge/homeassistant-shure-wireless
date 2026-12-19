@@ -34,12 +34,18 @@ async def async_setup_entry(
     for ch_num in client.channels:
         entities.extend(
             [
-                ShureTxMuteBinarySensor(coordinator, entry, ch_num),
-                ShureAudioMuteBinarySensor(coordinator, entry, ch_num),
                 ShureInterferenceBinarySensor(coordinator, entry, ch_num),
                 ShureEncryptionWarningBinarySensor(coordinator, entry, ch_num),
             ]
         )
+        if not client.is_slxd:
+            # SLX-D has no transmitter or receiver mute over the network
+            entities.extend(
+                [
+                    ShureTxMuteBinarySensor(coordinator, entry, ch_num),
+                    ShureAudioMuteBinarySensor(coordinator, entry, ch_num),
+                ]
+            )
 
     async_add_entities(entities)
 
