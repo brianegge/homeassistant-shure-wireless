@@ -51,6 +51,7 @@ def make_mock_client(
     port: int = MOCK_PORT,
     num_channels: int = MOCK_NUM_CHANNELS,
     connected: bool = True,
+    model: str = "SLXD4DE",
 ) -> MagicMock:
     """Create a mock ShureClient with realistic state."""
     client = MagicMock(spec=ShureClient)
@@ -60,11 +61,12 @@ def make_mock_client(
     client._connected = connected
     client.connected = connected
     client.seconds_since_rx = 0.0
+    client.is_slxd = model.upper().startswith("SLXD")
 
     client.receiver = ReceiverState(
         device_id=MOCK_DEVICE_ID,
         firmware_version="2.5.1",
-        model="SLXD4DE",
+        model=model,
         rf_band="G58",
         encryption="OFF",
         lock_status="UNLOCKED",

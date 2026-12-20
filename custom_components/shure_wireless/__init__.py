@@ -11,9 +11,17 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, HEARTBEAT_INTERVAL, PLATFORMS, STALE_TIMEOUT
+from .const import (
+    DOMAIN,
+    HEARTBEAT_INTERVAL,
+    PLATFORMS,
+    SLXD_UNSUPPORTED_CHANNEL_KEYS,
+    SLXD_UNSUPPORTED_RECEIVER_KEYS,
+    STALE_TIMEOUT,
+)
 from .discovery import ShureDeviceInfo, create_discovery_listener
 from .shure_client import ShureClient
 
@@ -206,9 +214,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> boo
 
     entry.runtime_data = ShureRuntimeData(client=client, coordinator=coordinator, receiver_device_id=receiver.id)
 
+    if client.is_slxd:
+        _remove_unsupported_entities(hass, entry, client.num_channels)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
+
+
+def _remove_unsupported_entities(hass: HomeAssistant, entry: ShureConfigEntry, num_channels: int) -> None:
+    """Remove entities that earlier versions created for an SLX-D receiver but it can never fill."""
+    unique_ids = {f"{entry.entry_id}_{key}" for key in SLXD_UNSUPPORTED_RECEIVER_KEYS}
+    unique_ids.update(
+        f"{entry.entry_id}_ch{ch}_{key}" for ch in range(1, num_channels + 1) for key in SLXD_UNSUPPORTED_CHANNEL_KEYS
+    )
+    ent_reg = er.async_get(hass)
+    for reg_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if reg_entry.unique_id in unique_ids:
+            _LOGGER.debug("Removing %s: not supported by SLX-D receivers", reg_entry.entity_id)
+            ent_reg.async_remove(reg_entry.entity_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> bool:

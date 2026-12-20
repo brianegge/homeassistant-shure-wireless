@@ -15,6 +15,13 @@ from custom_components.shure_wireless.shure_client import (
 )
 
 
+@pytest.fixture(autouse=True)
+def short_model_wait():
+    """connect() waits for the MODEL reply; mocked receivers often never send one."""
+    with patch("custom_components.shure_wireless.shure_client.MODEL_WAIT_S", 0.05):
+        yield
+
+
 class TestChannelState:
     """Test ChannelState defaults."""
 
@@ -267,6 +274,39 @@ class TestProtocolParsing:
         self.callback.assert_not_called()
 
 
+class TestSlxdPlusParsing:
+    """Replies from a real SLXD4D+ (fw 2.0.38.9)."""
+
+    def setup_method(self):
+        self.client = ShureClient("192.168.1.1", num_channels=2)
+
+    def test_is_slxd(self):
+        for model, expected in (("SLXD4D+", True), ("SLXD4", True), ("ULXD4Q", False), ("", False)):
+            self.client.receiver.model = model
+            assert self.client.is_slxd is expected
+
+    def test_group_channel(self):
+        self.client._process_line("REP 1 GROUP_CHANNEL {03,85}")
+        assert self.client.channels[1].group == "03"
+        assert self.client.channels[1].channel_num == "85"
+
+    def test_encryption_status(self):
+        self.client._process_line("REP 1 ENCRYPTION_STATUS ERROR")
+        assert self.client.channels[1].encryption_status == "ERROR"
+        self.client._process_line("REP 1 ENCRYPTION_STATUS OK")
+        assert self.client.channels[1].encryption_status == "OK"
+
+    def test_encryption_mode(self):
+        self.client._process_line("REP ENCRYPTION_MODE OFF")
+        assert self.client.receiver.encryption == "OFF"
+
+    def test_tx_model_unknown_means_no_transmitter(self):
+        self.client._process_line("REP 1 TX_MODEL SLXD2+")
+        assert self.client.channels[1].tx_model == "SLXD2+"
+        self.client._process_line("REP 1 TX_MODEL UNKNOWN")
+        assert self.client.channels[1].tx_model == ""
+
+
 class TestSampleParsing:
     """Test SAMPLE message parsing."""
 
@@ -276,24 +316,29 @@ class TestSampleParsing:
         self.client.register_callback(self.callback)
 
     def test_sample_parsing(self):
-        # SLXD format: SAMPLE <ch> ALL <rf> <audio_peak> <audio_rms>
-        self.client._process_line("SAMPLE 1 ALL 070 095 080")
+        # SLXD format: SAMPLE <ch> ALL <audio_peak> <audio_rms> <rf_rssi>
+        self.client._process_line("SAMPLE 1 ALL 095 080 070")
         assert self.client.channels[1].rf_level == -50  # 70 - 120
         assert self.client.channels[1].audio_level_peak == -25  # 95 - 120
         assert self.client.channels[1].audio_level == -40  # 80 - 120
 
     def test_sample_channel_2(self):
-        self.client._process_line("SAMPLE 2 ALL 060 100 090")
+        self.client._process_line("SAMPLE 2 ALL 100 090 060")
         assert self.client.channels[2].rf_level == -60  # 60 - 120
         assert self.client.channels[2].audio_level_peak == -20  # 100 - 120
         assert self.client.channels[2].audio_level == -30  # 90 - 120
 
     def test_sample_real_device_data(self):
-        """Test with actual data captured from SLXD4DE receiver."""
-        self.client._process_line("SAMPLE 1 ALL 005 020 015")
-        assert self.client.channels[1].rf_level == -115  # 5 - 120
-        assert self.client.channels[1].audio_level_peak == -100  # 20 - 120
-        assert self.client.channels[1].audio_level == -105  # 15 - 120
+        """Field order checked on a real SLXD4D+ (fw 2.0.38.9) against single GETs.
+
+        On the same connection the receiver answered GET 1 AUDIO_LEVEL_RMS with 020
+        and GET 1 RSSI with 016, and metered SAMPLE 1 ALL 005 020 016: peak, RMS, RF,
+        as in Shure's SLX-D and SLX-D+ command strings.
+        """
+        self.client._process_line("SAMPLE 1 ALL 005 020 016")
+        assert self.client.channels[1].audio_level_peak == -115  # 5 - 120
+        assert self.client.channels[1].audio_level == -100  # 20 - 120
+        assert self.client.channels[1].rf_level == -104  # 16 - 120
 
     def test_sample_unknown_channel(self):
         """SAMPLE for non-existent channel should be ignored."""
@@ -393,8 +438,8 @@ class TestConnect:
         writer.close = MagicMock()
         writer.wait_closed = AsyncMock()
 
-        # Make reader.read return empty to end the listen loop quickly
-        reader.read = AsyncMock(return_value=b"")
+        # A reader with no data and no EOF: the connection stays up
+        reader = asyncio.StreamReader()
 
         with patch("asyncio.open_connection", return_value=(reader, writer)):
             await client.connect()
@@ -406,6 +451,46 @@ class TestConnect:
             await client.disconnect()
             assert client.connected is False
             assert client._writer is None
+
+    @staticmethod
+    def _sent(writer: MagicMock) -> list[str]:
+        return [call.args[0].decode() for call in writer.write.call_args_list]
+
+    @pytest.mark.asyncio
+    async def test_connect_slxd_asks_only_slxd_properties(self):
+        """An SLX-D+ answers REP ERR to ULX-D properties, so they are not requested."""
+        client = ShureClient("192.168.1.1", num_channels=2)
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"< REP MODEL {SLXD4D+                         } >")
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        with patch("asyncio.open_connection", return_value=(reader, writer)):
+            await client.connect()
+        sent = self._sent(writer)
+        assert client.is_slxd
+        assert "< GET ENCRYPTION_MODE >" in sent
+        assert "< GET 2 GROUP_CHANNEL >" in sent
+        assert "< GET 2 ENCRYPTION_STATUS >" in sent
+        assert "< GET 2 INTERFERENCE_STATUS >" in sent
+        for prop in ("AUDIO_MUTE", "FD_MODE", "SQUELCH", "TX_RF_PWR", "TX_OFFSET", "BATT_HEALTH", "GROUP_CHAN"):
+            assert f"< GET 1 {prop} >" not in sent
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_connect_other_models_keep_full_property_set(self):
+        client = ShureClient("192.168.1.1", num_channels=1)
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"< REP MODEL {ULXD4D                          } >")
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        with patch("asyncio.open_connection", return_value=(reader, writer)):
+            await client.connect()
+        sent = self._sent(writer)
+        assert not client.is_slxd
+        assert "< GET ENCRYPTION >" in sent
+        assert "< GET 1 SQUELCH >" in sent
+        assert "< GET 1 AUDIO_MUTE >" in sent
+        await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_disconnect_when_not_connected(self):

@@ -31,11 +31,13 @@ async def async_setup_entry(
 
     entities: list[SwitchEntity] = []
 
-    for ch_num in client.channels:
-        entities.append(ShureAudioMuteSwitch(coordinator, entry, ch_num))
+    # SLX-D has no remote mute, and its LOCK_STATUS (OFF/MENU/ALL) can only be read
+    if not client.is_slxd:
+        for ch_num in client.channels:
+            entities.append(ShureAudioMuteSwitch(coordinator, entry, ch_num))
 
-    # Receiver-level switch for front panel lock
-    entities.append(ShureLockSwitch(coordinator, entry))
+        # Receiver-level switch for front panel lock
+        entities.append(ShureLockSwitch(coordinator, entry))
 
     async_add_entities(entities)
 

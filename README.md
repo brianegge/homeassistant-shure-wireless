@@ -10,7 +10,7 @@ A Home Assistant custom integration for monitoring Shure wireless microphone rec
 
 Shure wireless receivers with network control capability, including:
 
-- **SLXD4** / **SLXD4D** – SLX-D single and dual-channel receivers
+- **SLXD4** / **SLXD4D** / **SLXD4D+** – SLX-D and SLX-D+ single and dual-channel receivers
 - **ULXD4** / **ULXD4D** / **ULXD4Q** – ULX-D single, dual, and quad-channel receivers
 - **QLXD4** – QLX-D single-channel receivers
 - **AD4D** / **AD4Q** – Axient Digital dual and quad-channel receivers
@@ -69,6 +69,14 @@ For each wireless channel, the following sensors are created:
 | RF signal | dBm | RF signal strength from the transmitter |
 | Audio level | dBFS | Current audio input level (disabled by default) |
 | Channel name | — | The configured channel/transmitter name |
+
+### SLX-D and SLX-D+ receivers
+
+SLX-D receivers support a much smaller set of command strings than ULX-D, QLX-D or Axient Digital
+([SLX-D](https://www.shure.com/en-US/docs/commandstrings/SLXD), [SLX-D+](https://www.shure.com/en-US/docs/commandstrings/SLXDplus)).
+They have no remote or transmitter mute, feedback reduction, squelch, TX power or offset, battery health,
+per-antenna levels, or settable front-panel lock. When the receiver reports an SLX-D model, those entities are
+not created, and any left by earlier versions of this integration are removed.
 
 ### Sensor Attributes
 

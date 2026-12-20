@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.shure_wireless import ShureRuntimeData
@@ -272,3 +273,61 @@ async def test_coordinator_keeps_recently_heard_connection(
 
     mock_setup_entry.disconnect.assert_not_awaited()
     assert coordinator.last_update_success is True
+
+
+SLXD_ONLY_KEYS = ("battery", "rf_level", "audio_level", "interference", "encryption_warning", "audio_gain_control")
+NOT_ON_SLXD_KEYS = ("tx_mute", "audio_mute", "audio_mute_control", "squelch", "tx_offset", "tx_rf_power", "antenna")
+
+
+def _unique_ids(hass: HomeAssistant, entry: MockConfigEntry) -> set[str]:
+    ent_reg = er.async_get(hass)
+    return {e.unique_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)}
+
+
+async def _setup_with(hass: HomeAssistant, entry: MockConfigEntry, client: MagicMock) -> None:
+    with patch("custom_components.shure_wireless.ShureClient", return_value=client):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_slxd_gets_only_supported_entities(hass: HomeAssistant, mock_config_entry: MockConfigEntry) -> None:
+    """SLX-D has no remote mute, squelch, TX power/offset or antenna levels: no entities for them."""
+    await _setup_with(hass, mock_config_entry, make_mock_client(model="SLXD4D+"))
+    ids = _unique_ids(hass, mock_config_entry)
+    eid = mock_config_entry.entry_id
+    for key in SLXD_ONLY_KEYS:
+        assert f"{eid}_ch1_{key}" in ids
+    for key in NOT_ON_SLXD_KEYS:
+        assert f"{eid}_ch1_{key}" not in ids
+    assert f"{eid}_panel_lock" not in ids
+
+
+async def test_other_models_keep_all_entities(hass: HomeAssistant, mock_config_entry: MockConfigEntry) -> None:
+    await _setup_with(hass, mock_config_entry, make_mock_client(model="ULXD4D"))
+    ids = _unique_ids(hass, mock_config_entry)
+    eid = mock_config_entry.entry_id
+    for key in SLXD_ONLY_KEYS + NOT_ON_SLXD_KEYS:
+        assert f"{eid}_ch1_{key}" in ids
+    assert f"{eid}_panel_lock" in ids
+
+
+async def test_slxd_removes_entities_left_by_earlier_versions(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    eid = mock_config_entry.entry_id
+    ent_reg = er.async_get(hass)
+    stale = ent_reg.async_get_or_create(
+        "sensor", DOMAIN, f"{eid}_ch2_squelch", config_entry=mock_config_entry, suggested_object_id="ch2_squelch"
+    )
+    lock = ent_reg.async_get_or_create(
+        "switch", DOMAIN, f"{eid}_panel_lock", config_entry=mock_config_entry, suggested_object_id="panel_lock"
+    )
+    kept = ent_reg.async_get_or_create(
+        "sensor", DOMAIN, f"{eid}_ch2_rf_level", config_entry=mock_config_entry, suggested_object_id="ch2_rf"
+    )
+
+    await _setup_with(hass, mock_config_entry, make_mock_client(model="SLXD4D+"))
+
+    assert ent_reg.async_get(stale.entity_id) is None
+    assert ent_reg.async_get(lock.entity_id) is None
+    assert ent_reg.async_get(kept.entity_id) is not None

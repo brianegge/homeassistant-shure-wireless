@@ -17,3 +17,22 @@ HEARTBEAT_INTERVAL: Final = 60
 STALE_TIMEOUT: Final = 2 * HEARTBEAT_INTERVAL
 
 PLATFORMS: Final[list[str]] = ["binary_sensor", "button", "number", "sensor", "switch"]
+
+# Entities an SLX-D / SLX-D+ receiver can never fill: its command set has no remote
+# mute, feedback reduction, squelch, TX power or offset, battery health, per-antenna
+# levels, or settable panel lock. Keys are unique-ID suffixes: per channel they
+# follow "{entry_id}_ch{n}_", the receiver-level one follows "{entry_id}_".
+SLXD_UNSUPPORTED_CHANNEL_KEYS: Final = frozenset(
+    {
+        "tx_mute",
+        "audio_mute",
+        "audio_mute_control",
+        "battery_health",
+        "feedback_reduction",
+        "antenna",
+        "tx_rf_power",
+        "tx_offset",
+        "squelch",
+    }
+)
+SLXD_UNSUPPORTED_RECEIVER_KEYS: Final = frozenset({"panel_lock"})
