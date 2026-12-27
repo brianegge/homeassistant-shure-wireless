@@ -2,3 +2,4 @@ pytest
 pytest-asyncio
 pytest-cov
 pytest-homeassistant-custom-component==0.13.375  # pins the HA version under test; Dependabot bumps it weekly
+habluetooth<10  # 10 dropped habluetooth.util.recover_adapter, which the test plugin above patches
