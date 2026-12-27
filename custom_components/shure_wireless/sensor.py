@@ -75,6 +75,15 @@ class ShureSensorBase(ShureEntity, SensorEntity):
     """Base class for Shure sensors."""
 
 
+class ShureSettingSensor(ShureSensorBase):
+    """A setting stored on the receiver, which keeps its last value while the receiver is off."""
+
+    @property
+    def available(self) -> bool:
+        """Return True if the setting is known, even if the receiver is off."""
+        return super().available or self.native_value is not None
+
+
 class ShureBatteryLevelSensor(ShureSensorBase):
     """Battery charge percentage sensor."""
 
@@ -232,7 +241,7 @@ class ShureAudioLevelSensor(ShureSensorBase):
         return attrs
 
 
-class ShureChannelNameSensor(ShureSensorBase):
+class ShureChannelNameSensor(ShureSettingSensor):
     """Channel name / transmitter info sensor."""
 
     _attr_translation_key = "channel_name"
@@ -265,7 +274,7 @@ class ShureChannelNameSensor(ShureSensorBase):
         return attrs
 
 
-class ShureFrequencySensor(ShureSensorBase):
+class ShureFrequencySensor(ShureSettingSensor):
     """RF frequency sensor with group and channel info."""
 
     _attr_device_class = SensorDeviceClass.FREQUENCY
@@ -339,7 +348,7 @@ class ShureBatteryHealthSensor(ShureSensorBase):
         return attrs
 
 
-class ShureGainSensor(ShureSensorBase):
+class ShureGainSensor(ShureSettingSensor):
     """Audio gain sensor."""
 
     _attr_native_unit_of_measurement = "dB"

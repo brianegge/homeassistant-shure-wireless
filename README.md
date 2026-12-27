@@ -78,6 +78,10 @@ They have no remote or transmitter mute, feedback reduction, squelch, TX power o
 per-antenna levels, or settable front-panel lock. When the receiver reports an SLX-D model, those entities are
 not created, and any left by earlier versions of this integration are removed.
 
+### When the receiver is switched off
+
+**Gain**, **Channel name** and **Frequency** are settings stored on the receiver, so they keep their last known value while it is off, including after a Home Assistant restart. Everything else, including the gain control, becomes unavailable. To detect a receiver that is off, use its **RF band** sensor.
+
 ### Sensor Attributes
 
 **Battery sensor:**

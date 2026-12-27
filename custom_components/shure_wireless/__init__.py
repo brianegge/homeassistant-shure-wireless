@@ -23,6 +23,7 @@ from .const import (
     STALE_TIMEOUT,
 )
 from .discovery import ShureDeviceInfo, create_discovery_listener
+from .settings import SettingsStore, async_remove_settings
 from .shure_client import ShureClient
 
 CONFIG_SCHEMA = vol.Schema(
@@ -40,6 +41,7 @@ class ShureRuntimeData:
     client: ShureClient
     coordinator: ShureCoordinator
     receiver_device_id: str
+    settings: SettingsStore
 
 
 ShureConfigEntry = ConfigEntry[ShureRuntimeData]
@@ -58,6 +60,11 @@ class ShureCoordinator(DataUpdateCoordinator[None]):
         )
         self.client = client
         self._was_available = True
+
+    def set_offline(self) -> None:
+        """Start out unavailable, for a receiver that is off during setup."""
+        self._was_available = False
+        self.last_update_success = False
 
     async def _async_update_data(self) -> None:
         """Heartbeat: verify connection and re-request state if needed."""
@@ -180,6 +187,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> boo
     num_channels = entry.data.get("num_channels", 4)
 
     client = ShureClient(host, port, num_channels)
+    settings = SettingsStore(hass, entry.entry_id, client)
+    online = True
 
     try:
         await client.connect()
@@ -189,17 +198,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> boo
             "Enable command strings: Advanced Settings > Controller Access > Allow"
         ) from err
     except Exception as err:
-        raise ConfigEntryNotReady(f"Cannot connect to Shure receiver at {host}:{port}: {err}") from err
+        # Receivers are often switched off. With saved settings the entities can be set
+        # up anyway, and the coordinator connects when the receiver comes back.
+        if not await settings.async_restore():
+            raise ConfigEntryNotReady(f"Cannot connect to Shure receiver at {host}:{port}: {err}") from err
+        _LOGGER.info("Shure receiver at %s is off; showing its last known settings", host)
+        online = False
 
     coordinator = ShureCoordinator(hass, client)
 
     # When the client receives push data, request a coordinator refresh
     def on_update() -> None:
         coordinator.async_set_updated_data(None)
+        settings.async_save_if_changed()
 
     client.register_callback(on_update)
 
-    await coordinator.async_config_entry_first_refresh()
+    if online:
+        await coordinator.async_config_entry_first_refresh()
+        settings.async_save_if_changed()
+    else:
+        coordinator.set_offline()
 
     # Register the receiver as a parent device
     device_registry = dr.async_get(hass)
@@ -212,7 +231,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> boo
         sw_version=client.receiver.firmware_version or None,
     )
 
-    entry.runtime_data = ShureRuntimeData(client=client, coordinator=coordinator, receiver_device_id=receiver.id)
+    entry.runtime_data = ShureRuntimeData(
+        client=client, coordinator=coordinator, receiver_device_id=receiver.id, settings=settings
+    )
 
     if client.is_slxd:
         _remove_unsupported_entities(hass, entry, client.num_channels)
@@ -241,5 +262,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> bo
 
     if unload_ok:
         await entry.runtime_data.client.disconnect()
+        await entry.runtime_data.settings.async_flush()
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ShureConfigEntry) -> None:
+    """Delete the saved settings along with the config entry."""
+    await async_remove_settings(hass, entry.entry_id)
